@@ -39,20 +39,32 @@ int main(int argc, char **argv) {
       case 0:
         switch (option_index) {
           case 0:
-            seed = atoi(optarg);
-            // your code here
-            // error handling
-            break;
+              seed = atoi(optarg);
+
+              if (seed <= 0) {
+                  fprintf(stderr, "Error: seed must be positive\n");
+                  return 1;
+              }
+
+              break;
           case 1:
-            array_size = atoi(optarg);
-            // your code here
-            // error handling
-            break;
+              array_size = atoi(optarg);
+
+              if (array_size <= 0) {
+                  fprintf(stderr, "Error: array_size must be positive\n");
+                  return 1;
+              }
+
+              break;
           case 2:
-            pnum = atoi(optarg);
-            // your code here
-            // error handling
-            break;
+              pnum = atoi(optarg);
+
+              if (pnum <= 0) {
+                  fprintf(stderr, "Error: pnum must be positive\n");
+                  return 1;
+              }
+
+              break;
           case 3:
             with_files = true;
             break;
@@ -84,12 +96,28 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  if (pnum > array_size) {
+    fprintf(stderr, "Error: pnum cannot exceed array_size\n");
+    return 1;
+}
+
   int *array = malloc(sizeof(int) * array_size);
   GenerateArray(array, array_size, seed);
   int active_child_processes = 0;
 
   struct timeval start_time;
   gettimeofday(&start_time, NULL);
+
+int pipes[pnum][2];
+
+if (!with_files) {
+    for (int j = 0; j < pnum; j++) {
+        if (pipe(pipes[j]) == -1) {
+            perror("pipe");
+            return 1;
+        }
+    }
+}
 
   for (int i = 0; i < pnum; i++) {
     pid_t child_pid = fork();
@@ -98,16 +126,58 @@ int main(int argc, char **argv) {
       active_child_processes += 1;
       if (child_pid == 0) {
         // child process
+        int begin = i * array_size / pnum;
+        int end = (i + 1) * array_size / pnum;
 
+        struct MinMax local_result = GetMinMax(array, begin, end);
         // parallel somehow
 
         if (with_files) {
-          // use files here
-        } else {
-          // use pipe here
-        }
-        return 0;
+          char filename[64];
+      snprintf(filename, sizeof(filename), "result_%d.txt", i);
+
+      FILE *file = fopen(filename, "w");
+
+      if (file == NULL) {
+          perror("fopen");
+          _exit(1);
       }
+
+      if (fprintf(file, "%d %d\n", local_result.min, local_result.max) < 0) {
+          perror("fprintf");
+          fclose(file);
+          _exit(1);
+      }
+
+      if (fclose(file) == EOF) {
+          perror("fclose");
+          _exit(1);
+      }
+        } else {
+          for (int j = 0; j < pnum; j++) {
+              close(pipes[j][0]);
+
+              if (j != i) {
+                  close(pipes[j][1]);
+              }
+          }
+
+          ssize_t written = write(
+              pipes[i][1],
+              &local_result,
+              sizeof(local_result)
+          );
+
+          if (written != sizeof(local_result)) {
+              fprintf(stderr, "Failed to write result to pipe\n");
+              close(pipes[i][1]);
+              _exit(1);
+          }
+
+          close(pipes[i][1]);
+                  }
+          return 0;
+        }
 
     } else {
       printf("Fork failed!\n");
@@ -115,8 +185,17 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (!with_files) {
+    for (int j = 0; j < pnum; j++) {
+        close(pipes[j][1]);
+    }
+}
+
   while (active_child_processes > 0) {
-    // your code here
+    if (wait(NULL) == -1) {
+      perror("wait");
+      return 1;
+  }
 
     active_child_processes -= 1;
   }
@@ -130,9 +209,50 @@ int main(int argc, char **argv) {
     int max = INT_MIN;
 
     if (with_files) {
-      // read from files
+      char filename[64];
+      snprintf(filename, sizeof(filename), "result_%d.txt", i);
+
+      FILE *file = fopen(filename, "r");
+
+      if (file == NULL) {
+          perror("fopen");
+          return 1;
+      }
+
+      if (fscanf(file, "%d %d", &min, &max) != 2) {
+          fprintf(stderr, "Failed to read result from file\n");
+          fclose(file);
+          return 1;
+      }
+
+      if (fclose(file) == EOF) {
+          perror("fclose");
+          return 1;
+      }
+
+      if (remove(filename) != 0) {
+          perror("remove");
+          return 1;
+      }
+      
     } else {
-      // read from pipes
+      struct MinMax received;
+
+      ssize_t bytes_read = read(
+          pipes[i][0],
+          &received,
+          sizeof(received)
+      );
+
+      close(pipes[i][0]);
+
+      if (bytes_read != sizeof(received)) {
+          fprintf(stderr, "Failed to read result from pipe\n");
+          return 1;
+      }
+
+      min = received.min;
+      max = received.max;
     }
 
     if (min < min_max.min) min_max.min = min;
